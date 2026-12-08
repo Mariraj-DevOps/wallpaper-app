@@ -63,4 +63,12 @@ class SwitchControllerTest {
         c.onWallpaperSetFailed()
         assertEquals(listOf(Action.CancelRevert, Action.SetWallpaper(Target.Default)), c.onRevert())
     }
+
+    // The owner replaced the default photo while it was on screen: the next revert must apply it.
+    @Test fun defaultChangedForcesNextRevert() {
+        val c = controller()
+        c.onRevert()
+        c.onDefaultChanged()
+        assertEquals(listOf(Action.CancelRevert, Action.SetWallpaper(Target.Default)), c.onRevert())
+    }
 }
