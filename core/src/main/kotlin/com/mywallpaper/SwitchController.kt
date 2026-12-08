@@ -48,6 +48,11 @@ class SwitchController(var timerMinutes: Int, var hasDefault: () -> Boolean) {
         return listOf(Action.CancelRevert, Action.SetWallpaper(Target.Default))
     }
 
+    /** The default image file was replaced: the next revert must apply it even if Default is on. */
+    fun onDefaultChanged() {
+        if (current == Target.Default) current = null
+    }
+
     /** The last SetWallpaper failed: forget what is on screen so the next revert retries. */
     fun onWallpaperSetFailed() {
         current = null

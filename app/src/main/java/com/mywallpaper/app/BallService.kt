@@ -26,6 +26,7 @@ import androidx.core.content.ContextCompat
 import com.mywallpaper.Action
 import com.mywallpaper.ShakeDetector
 import com.mywallpaper.SwitchController
+import com.mywallpaper.Target
 
 /**
  * Foreground service that owns the floating ball and every "go back to default" trigger:
@@ -60,7 +61,11 @@ class BallService : Service() {
                     stopShake()
                     revert()
                 }
-                Intent.ACTION_SCREEN_ON -> startShake()
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    // Retries a screen-off restore that failed; skipped for free when default is already on.
+                    revert()
+                    startShake()
+                }
             }
         }
     }
@@ -75,27 +80,35 @@ class BallService : Service() {
         controller = SwitchController(settings.timerMinutes) { images.hasDefault() }
         shake = ShakeDetector(settings.sensitivity)
         sensors = getSystemService(Context.SENSOR_SERVICE) as SensorManager
-        startInForeground()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (!initialized) {
             if (!Settings.canDrawOverlays(this)) {
+                // startForegroundService() was called, so we must enter the foreground before stopping.
+                startInForeground()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+
+            // Show the ball window first: on Android 15 a visible overlay is what allows this
+            // foreground service to start when the system restarts it in the background.
+            val view = BallView(this, settings, images, onTap = { revert() }, onChoose = { choose(it) })
+            val shown = view.show()
+            if (!startInForeground() || !shown) {
+                // Overlay permission was revoked or the service may not run: stop cleanly, no crash.
+                view.remove()
+                runCatching { unregisterReceiver(screenReceiver) }
                 stopSelf()
                 return START_NOT_STICKY
             }
             initialized = true
-            val filter = IntentFilter().apply {
-                addAction(Intent.ACTION_SCREEN_OFF)
-                addAction(Intent.ACTION_SCREEN_ON)
-            }
-            ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-            val view = BallView(this, settings, images, onTap = { revert() }, onChoose = { choose(it) })
-            if (!view.show()) {
-                // Overlay permission was revoked or the window could not be added.
-                stopSelf()
-                return START_NOT_STICKY
-            }
             ball = view
             if ((getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive) startShake()
             // Safe state first: on every (re)start, including after the system killed us.
@@ -104,6 +117,10 @@ class BallService : Service() {
         when (intent?.action) {
             ACTION_REVERT -> revert()
             ACTION_RELOAD -> reload()
+            ACTION_DEFAULT_CHANGED -> {
+                controller.onDefaultChanged()
+                revert()
+            }
         }
         return START_STICKY
     }
@@ -114,6 +131,11 @@ class BallService : Service() {
         stopShake()
         ball?.remove()
         ball = null
+        // Never leave a chosen wallpaper behind: once this service is gone nothing else restores it.
+        // shutdown() still runs tasks already queued.
+        if (initialized && images.hasDefault() && controller.current != Target.Default) {
+            switcher.set(Target.Default) {}
+        }
         switcher.shutdown()
         super.onDestroy()
     }
@@ -153,7 +175,8 @@ class BallService : Service() {
         shakeListening = false
     }
 
-    private fun startInForeground() {
+    /** Returns false if Android refused to start the foreground service. */
+    private fun startInForeground(): Boolean {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.channel_name), NotificationManager.IMPORTANCE_LOW)
@@ -174,12 +197,18 @@ class BallService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
         val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+        return try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+            true
+        } catch (e: Exception) {
+            false
+        }
     }
 
     companion object {
         const val ACTION_REVERT = "com.mywallpaper.app.REVERT"
         const val ACTION_RELOAD = "com.mywallpaper.app.RELOAD"
+        const val ACTION_DEFAULT_CHANGED = "com.mywallpaper.app.DEFAULT_CHANGED"
         private const val CHANNEL = "ball"
         private const val NOTIFICATION_ID = 1
 
@@ -191,11 +220,14 @@ class BallService : Service() {
         }
 
         /** Tell a running service that settings changed. Does nothing if the ball is off. */
-        fun reload(ctx: Context) {
+        fun reload(ctx: Context) = send(ctx, ACTION_RELOAD)
+
+        /** Tell a running service the default photo was replaced, so it is applied now. */
+        fun defaultChanged(ctx: Context) = send(ctx, ACTION_DEFAULT_CHANGED)
+
+        private fun send(ctx: Context, action: String) {
             if (SettingsStore(ctx).ballEnabled && Settings.canDrawOverlays(ctx)) {
-                ContextCompat.startForegroundService(
-                    ctx, Intent(ctx, BallService::class.java).setAction(ACTION_RELOAD)
-                )
+                ContextCompat.startForegroundService(ctx, Intent(ctx, BallService::class.java).setAction(action))
             }
         }
     }

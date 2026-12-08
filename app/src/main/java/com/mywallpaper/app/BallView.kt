@@ -96,8 +96,11 @@ class BallView(
             Toast.makeText(ctx, R.string.no_choices, Toast.LENGTH_LONG).show()
             return
         }
-        val thumb = dp(56)
         val gap = dp(6)
+        // Shrink thumbnails so the whole row fits beside the ball on narrow phones.
+        val offset = ballSize + dp(8)
+        val room = screenWidth - offset - gap * (slots.size + 1)
+        val thumb = minOf(dp(56), room / slots.size)
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(gap, gap, gap, gap)
@@ -143,7 +146,7 @@ class BallView(
         ).apply {
             // Open on the side of the ball that faces the middle of the screen.
             gravity = Gravity.TOP or (if (onBallRight()) Gravity.END else Gravity.START)
-            x = ballSize + dp(8)
+            x = offset
             y = (ballParams.y - dp(20)).coerceAtLeast(0)
         }
         try {

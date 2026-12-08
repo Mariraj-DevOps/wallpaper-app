@@ -216,18 +216,21 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (!ok) Toast.makeText(this, "Could not read that photo", Toast.LENGTH_LONG).show()
                 refresh()
-                BallService.reload(this)
+                if (ok && target == Target.Default) BallService.defaultChanged(this)
             }
         }.start()
     }
 
     private fun confirmRemove(target: Target) {
         if (images.file(target) == null) return
+        if (target == Target.Default && settings.ballEnabled) {
+            Toast.makeText(this, "Turn off the floating ball first (step 5).", Toast.LENGTH_LONG).show()
+            return
+        }
         AlertDialog.Builder(this)
             .setMessage("Remove this wallpaper?")
             .setPositiveButton("Remove") { _, _ ->
                 images.remove(target)
-                if (target == Target.Default) setBall(false)
                 refresh()
             }
             .setNegativeButton("Cancel", null)
@@ -279,6 +282,8 @@ class MainActivity : AppCompatActivity() {
             BallService.stop(this)
         }
         ballSwitch.isChecked = settings.ballEnabled
+        // The phone may have killed the service without restarting it: bring the ball back.
+        if (settings.ballEnabled && overlayOk && images.hasDefault()) BallService.start(this)
     }
 
     private fun status(ok: Boolean, text: String) = (if (ok) "✓  " else "Tap to allow:  ") + text
