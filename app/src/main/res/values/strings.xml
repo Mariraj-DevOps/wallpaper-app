@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">My Wallpaper</string>
+    <string name="channel_name">Floating ball</string>
+    <string name="notification_text">Ball is on. Tap to change settings.</string>
+    <string name="action_default">Default</string>
+    <string name="need_default">Pick a default wallpaper in My Wallpaper first.</string>
+    <string name="no_choices">Add wallpapers in My Wallpaper first.</string>
+</resources>

@@ -1,0 +1,202 @@
+package com.mywallpaper.app
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import com.mywallpaper.Action
+import com.mywallpaper.ShakeDetector
+import com.mywallpaper.SwitchController
+
+/**
+ * Foreground service that owns the floating ball and every "go back to default" trigger:
+ * ball tap, screen off, timer, shake and the notification's "Default" button.
+ */
+class BallService : Service() {
+    private lateinit var settings: SettingsStore
+    private lateinit var images: ImageStore
+    private lateinit var switcher: WallpaperSwitcher
+    private lateinit var controller: SwitchController
+    private lateinit var shake: ShakeDetector
+    private lateinit var sensors: SensorManager
+    private val handler = Handler(Looper.getMainLooper())
+    private var ball: BallView? = null
+    private var initialized = false
+    private var shakeListening = false
+
+    private val revertRunnable = Runnable { revert() }
+
+    private val shakeListener = object : SensorEventListener {
+        override fun onSensorChanged(e: SensorEvent) {
+            if (shake.onSample(e.values[0], e.values[1], e.values[2], e.timestamp / 1_000_000)) revert()
+        }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    ball?.hideMenu()
+                    stopShake()
+                    revert()
+                }
+                Intent.ACTION_SCREEN_ON -> startShake()
+            }
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        settings = SettingsStore(this)
+        images = ImageStore(this)
+        switcher = WallpaperSwitcher(this, images)
+        controller = SwitchController(settings.timerMinutes) { images.hasDefault() }
+        shake = ShakeDetector(settings.sensitivity)
+        sensors = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        startInForeground()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!initialized) {
+            if (!Settings.canDrawOverlays(this)) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            initialized = true
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            ContextCompat.registerReceiver(this, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            val view = BallView(this, settings, images, onTap = { revert() }, onChoose = { choose(it) })
+            if (!view.show()) {
+                // Overlay permission was revoked or the window could not be added.
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ball = view
+            if ((getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive) startShake()
+            // Safe state first: on every (re)start, including after the system killed us.
+            execute(controller.onServiceStart())
+        }
+        when (intent?.action) {
+            ACTION_REVERT -> revert()
+            ACTION_RELOAD -> reload()
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(revertRunnable)
+        if (initialized) runCatching { unregisterReceiver(screenReceiver) }
+        stopShake()
+        ball?.remove()
+        ball = null
+        switcher.shutdown()
+        super.onDestroy()
+    }
+
+    private fun revert() = execute(controller.onRevert())
+
+    private fun choose(slot: Int) = execute(controller.onChoose(slot))
+
+    private fun reload() {
+        controller.timerMinutes = settings.timerMinutes
+        shake.sensitivity = settings.sensitivity
+        stopShake()
+        if ((getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive) startShake()
+    }
+
+    private fun execute(actions: List<Action>) {
+        for (action in actions) when (action) {
+            Action.CancelRevert -> handler.removeCallbacks(revertRunnable)
+            is Action.ScheduleRevert -> handler.postDelayed(revertRunnable, action.delayMs)
+            is Action.SetWallpaper -> switcher.set(action.target) { ok ->
+                if (!ok) controller.onWallpaperSetFailed()
+            }
+            Action.NeedDefault ->
+                Toast.makeText(this, R.string.need_default, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun startShake() {
+        if (shakeListening || !settings.shakeEnabled) return
+        val accel = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+        shakeListening = sensors.registerListener(shakeListener, accel, SensorManager.SENSOR_DELAY_GAME)
+    }
+
+    private fun stopShake() {
+        if (!shakeListening) return
+        sensors.unregisterListener(shakeListener)
+        shakeListening = false
+    }
+
+    private fun startInForeground() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, getString(R.string.channel_name), NotificationManager.IMPORTANCE_LOW)
+        )
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
+        val revertIntent = PendingIntent.getService(
+            this, 1, Intent(this, BallService::class.java).setAction(ACTION_REVERT), PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_ball)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(getString(R.string.notification_text))
+            .setContentIntent(open)
+            .addAction(0, getString(R.string.action_default), revertIntent)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+        val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+    }
+
+    companion object {
+        const val ACTION_REVERT = "com.mywallpaper.app.REVERT"
+        const val ACTION_RELOAD = "com.mywallpaper.app.RELOAD"
+        private const val CHANNEL = "ball"
+        private const val NOTIFICATION_ID = 1
+
+        fun start(ctx: Context) =
+            ContextCompat.startForegroundService(ctx, Intent(ctx, BallService::class.java))
+
+        fun stop(ctx: Context) {
+            ctx.stopService(Intent(ctx, BallService::class.java))
+        }
+
+        /** Tell a running service that settings changed. Does nothing if the ball is off. */
+        fun reload(ctx: Context) {
+            if (SettingsStore(ctx).ballEnabled && Settings.canDrawOverlays(ctx)) {
+                ContextCompat.startForegroundService(
+                    ctx, Intent(ctx, BallService::class.java).setAction(ACTION_RELOAD)
+                )
+            }
+        }
+    }
+}
