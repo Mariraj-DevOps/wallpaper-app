@@ -42,8 +42,9 @@ class ImageStore(ctx: Context) {
         val metrics = app.resources.displayMetrics
         val maxSide = maxOf(metrics.widthPixels, metrics.heightPixels).coerceAtLeast(1080)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        app.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            ?: return false
+        // A bounds-only decode always returns null by design; success is shown by outWidth/outHeight.
+        val stream = app.contentResolver.openInputStream(uri) ?: return false
+        stream.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
 
         var sample = 1
