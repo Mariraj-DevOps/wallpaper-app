@@ -67,7 +67,7 @@ off, so every unlock lands on the default.
 - Max 6 choices; default image chosen by the owner (Android doesn't let apps reliably read
   the current wallpaper on newer versions).
 - Timer default 10 min; shake default on, medium sensitivity.
-- App name: "Wallpaper Ball".
+- App name: "My Wallpaper" (chosen by the owner).
 
 ## Left to the builder
 - Ball/menu visuals, shake threshold numbers, exact file layout.
