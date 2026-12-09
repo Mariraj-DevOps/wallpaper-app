@@ -33,7 +33,7 @@ class SettingsStore(ctx: Context) {
         set(v) = prefs.edit().putInt("ballY", v).apply()
 
     companion object {
-        val TIMER_OPTIONS = listOf(0, 1, 5, 10, 30)
+        val TIMER_OPTIONS = listOf(0, 1, 5, 10, 15, 20, 30, 60)
         const val MAX_CHOICES = 6
     }
 }

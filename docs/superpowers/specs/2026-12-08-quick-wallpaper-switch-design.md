@@ -73,3 +73,10 @@ off, so every unlock lands on the default.
 - Ball/menu visuals, shake threshold numbers, exact file layout.
 - Building the APK: the cloud container may lack the Android SDK; fall back to a GitHub
   Actions workflow that builds and uploads the APK.
+
+## Change 2026-12-09 (owner's request)
+Screen off no longer restores the default immediately. The chosen wallpaper stays for the
+chosen time (options: until tap/shake, 1, 5, 10, 15, 20, 30, 60 min). When the time is over,
+the default comes back the next time the phone is locked (screen off, or screen on at the
+lock screen). If the time runs out while the phone is in use, nothing changes until it is locked.
+Ball tap, shake and the notification button still restore the default at once.

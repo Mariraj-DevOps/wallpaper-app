@@ -1,5 +1,7 @@
 package com.mywallpaper.app
 
+import android.app.AlarmManager
+import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -18,6 +20,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
@@ -30,7 +33,8 @@ import com.mywallpaper.Target
 
 /**
  * Foreground service that owns the floating ball and every "go back to default" trigger:
- * ball tap, screen off, timer, shake and the notification's "Default" button.
+ * ball tap, shake and the notification's "Default" button act at once; when the chosen
+ * time is over, the default comes back the next time the phone is locked.
  */
 class BallService : Service() {
     private lateinit var settings: SettingsStore
@@ -44,7 +48,9 @@ class BallService : Service() {
     private var initialized = false
     private var shakeListening = false
 
-    private val revertRunnable = Runnable { revert() }
+    private val timerRunnable = Runnable { lockCheck(locked = isLocked()) }
+    private lateinit var alarms: AlarmManager
+    private lateinit var timerAlarm: PendingIntent
 
     private val shakeListener = object : SensorEventListener {
         override fun onSensorChanged(e: SensorEvent) {
@@ -59,11 +65,11 @@ class BallService : Service() {
                 Intent.ACTION_SCREEN_OFF -> {
                     ball?.hideMenu()
                     stopShake()
-                    revert()
+                    lockCheck(locked = true)
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
-                    // Retries a screen-off restore that failed; skipped for free when default is already on.
-                    revert()
+                    // Screen on at the lock screen after the time ran out: restore before unlock.
+                    lockCheck(locked = isLocked())
                     startShake()
                 }
             }
@@ -80,6 +86,10 @@ class BallService : Service() {
         controller = SwitchController(settings.timerMinutes) { images.hasDefault() }
         shake = ShakeDetector(settings.sensitivity)
         sensors = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        alarms = getSystemService(AlarmManager::class.java)
+        timerAlarm = PendingIntent.getService(
+            this, 2, Intent(this, BallService::class.java).setAction(ACTION_TIMER), PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -117,6 +127,7 @@ class BallService : Service() {
         when (intent?.action) {
             ACTION_REVERT -> revert()
             ACTION_RELOAD -> reload()
+            ACTION_TIMER -> lockCheck(locked = isLocked())
             ACTION_DEFAULT_CHANGED -> {
                 controller.onDefaultChanged()
                 revert()
@@ -126,7 +137,7 @@ class BallService : Service() {
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(revertRunnable)
+        cancelTimer()
         if (initialized) runCatching { unregisterReceiver(screenReceiver) }
         stopShake()
         ball?.remove()
@@ -142,7 +153,30 @@ class BallService : Service() {
 
     private fun revert() = execute(controller.onRevert())
 
-    private fun choose(slot: Int) = execute(controller.onChoose(slot))
+    private fun choose(slot: Int) = execute(controller.onChoose(slot, SystemClock.elapsedRealtime()))
+
+    private fun lockCheck(locked: Boolean) =
+        execute(controller.onLockCheck(SystemClock.elapsedRealtime(), locked))
+
+    /** Screen off, or on but still at the lock screen. */
+    private fun isLocked(): Boolean =
+        !(getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive ||
+            getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    private fun cancelTimer() {
+        handler.removeCallbacks(timerRunnable)
+        alarms.cancel(timerAlarm)
+    }
+
+    private fun scheduleTimer(delayMs: Long) {
+        cancelTimer()
+        // Handler: on time while the phone is awake. Alarm: also wakes a sleeping phone
+        // (may arrive a few minutes late in deep sleep; screen-on check covers that).
+        handler.postDelayed(timerRunnable, delayMs)
+        alarms.setAndAllowWhileIdle(
+            AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delayMs, timerAlarm
+        )
+    }
 
     private fun reload() {
         controller.timerMinutes = settings.timerMinutes
@@ -153,8 +187,8 @@ class BallService : Service() {
 
     private fun execute(actions: List<Action>) {
         for (action in actions) when (action) {
-            Action.CancelRevert -> handler.removeCallbacks(revertRunnable)
-            is Action.ScheduleRevert -> handler.postDelayed(revertRunnable, action.delayMs)
+            Action.CancelRevert -> cancelTimer()
+            is Action.ScheduleRevert -> scheduleTimer(action.delayMs)
             is Action.SetWallpaper -> switcher.set(action.target) { ok ->
                 if (!ok) controller.onWallpaperSetFailed()
             }
@@ -208,6 +242,7 @@ class BallService : Service() {
     companion object {
         const val ACTION_REVERT = "com.mywallpaper.app.REVERT"
         const val ACTION_RELOAD = "com.mywallpaper.app.RELOAD"
+        const val ACTION_TIMER = "com.mywallpaper.app.TIMER"
         const val ACTION_DEFAULT_CHANGED = "com.mywallpaper.app.DEFAULT_CHANGED"
         private const val CHANNEL = "ball"
         private const val NOTIFICATION_ID = 1

@@ -98,9 +98,9 @@ class MainActivity : AppCompatActivity() {
         col.addView(grid)
 
         col.addView(heading("3. Go back to default"))
-        col.addView(note("Always: when the screen turns off, and when you tap the ball."))
-        col.addView(label("Also after"))
-        val timerNames = SettingsStore.TIMER_OPTIONS.map { if (it == 0) "Never" else "$it min" }
+        col.addView(note("Tap the ball or shake the phone: default comes back at once. When the time below is over, default comes back the next time the phone is locked."))
+        col.addView(label("Keep my chosen wallpaper for"))
+        val timerNames = SettingsStore.TIMER_OPTIONS.map { if (it == 0) "Until I tap or shake" else "$it min" }
         col.addView(spinner(timerNames, SettingsStore.TIMER_OPTIONS.indexOf(settings.timerMinutes).coerceAtLeast(0)) {
             settings.timerMinutes = SettingsStore.TIMER_OPTIONS[it]
             BallService.reload(this)
