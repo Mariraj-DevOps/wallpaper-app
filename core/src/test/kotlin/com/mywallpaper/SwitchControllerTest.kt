@@ -17,20 +17,20 @@ class SwitchControllerTest {
     @Test fun chooseSetsChoiceAndSchedulesRevert() {
         assertEquals(
             listOf(Action.CancelRevert, Action.SetWallpaper(Target.Choice(2)), Action.ScheduleRevert(600_000)),
-            controller(timer = 10).onChoose(2)
+            controller(timer = 10).onChoose(2, 0)
         )
     }
 
     @Test fun chooseWithTimerOffSchedulesNothing() {
         assertEquals(
             listOf(Action.CancelRevert, Action.SetWallpaper(Target.Choice(1))),
-            controller(timer = 0).onChoose(1)
+            controller(timer = 0).onChoose(1, 0)
         )
     }
 
     @Test fun revertWhileChoiceSetsDefault() {
         val c = controller()
-        c.onChoose(1)
+        c.onChoose(1, 0)
         assertEquals(listOf(Action.CancelRevert, Action.SetWallpaper(Target.Default)), c.onRevert())
     }
 
@@ -52,7 +52,7 @@ class SwitchControllerTest {
     @Test fun chooseThenImmediateRevertStillReverts() {
         val c = controller()
         c.onServiceStart()
-        c.onChoose(3)
+        c.onChoose(3, 0)
         assertEquals(listOf(Action.CancelRevert, Action.SetWallpaper(Target.Default)), c.onRevert())
     }
 
@@ -70,5 +70,52 @@ class SwitchControllerTest {
         c.onRevert()
         c.onDefaultChanged()
         assertEquals(listOf(Action.CancelRevert, Action.SetWallpaper(Target.Default)), c.onRevert())
+    }
+
+    // --- Owner's rule: locking only restores the default once the chosen time is over. ---
+
+    @Test fun lockBeforeTimeEndsKeepsChoice() {
+        val c = controller(timer = 10)
+        c.onChoose(1, 0)
+        assertEquals(emptyList<Action>(), c.onLockCheck(nowMs = 60_000, locked = true))
+    }
+
+    @Test fun lockAfterTimeEndsReverts() {
+        val c = controller(timer = 10)
+        c.onChoose(1, 0)
+        assertEquals(
+            listOf(Action.CancelRevert, Action.SetWallpaper(Target.Default)),
+            c.onLockCheck(nowMs = 600_000, locked = true)
+        )
+    }
+
+    @Test fun timeEndsWhileUnlockedWaitsForLock() {
+        val c = controller(timer = 10)
+        c.onChoose(1, 0)
+        assertEquals(emptyList<Action>(), c.onLockCheck(nowMs = 600_000, locked = false))
+        assertEquals(
+            listOf(Action.CancelRevert, Action.SetWallpaper(Target.Default)),
+            c.onLockCheck(nowMs = 700_000, locked = true)
+        )
+    }
+
+    @Test fun timerNeverKeepsChoiceOnLock() {
+        val c = controller(timer = 0)
+        c.onChoose(1, 0)
+        assertEquals(emptyList<Action>(), c.onLockCheck(nowMs = 36_000_000, locked = true))
+    }
+
+    @Test fun choosingAgainRestartsTheTime() {
+        val c = controller(timer = 10)
+        c.onChoose(1, 0)
+        c.onChoose(2, 500_000)
+        assertEquals(emptyList<Action>(), c.onLockCheck(nowMs = 600_000, locked = true))
+    }
+
+    @Test fun lockCheckAfterManualRevertDoesNothing() {
+        val c = controller(timer = 10)
+        c.onChoose(1, 0)
+        c.onRevert()
+        assertEquals(emptyList<Action>(), c.onLockCheck(nowMs = 900_000, locked = true))
     }
 }
